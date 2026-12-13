@@ -60,10 +60,39 @@ def validate_recipe(text: str) -> None:
         fail("entry must not be blank")
     if not 1 <= len(text) <= 800:
         fail(f"entry must be 1 to 800 characters, got {len(text)}")
+    # The grader reads the file as-is, so stray padding is a real defect:
+    # no leading/trailing whitespace (hence no trailing newline), no tabs,
+    # and no doubled spaces that would betray a careless text edit.
+    if text != text.strip():
+        fail("entry must not start or end with whitespace")
+    if "\t" in text or "  " in text:
+        fail("entry must not contain tabs or double spaces")
     lowered = text.lower()
     for note in REQUIRED_NOTES:
         if note not in lowered:
             fail(f"recipe is missing the public note {note!r}")
+
+    # The three layer tables must partition the required notes exactly:
+    # no note in two layers, none dropped, none invented.
+    layered = [name for table in (BASE_DROPS, HEART_DROPS, TOP_DROPS) for name in table]
+    if len(layered) != len(set(layered)):
+        fail("a note appears in more than one layer table")
+    if set(layered) != set(REQUIRED_NOTES):
+        fail(f"layer tables do not cover exactly the required notes: {sorted(layered)}")
+    for table in (BASE_DROPS, HEART_DROPS, TOP_DROPS):
+        for name, drops in table.items():
+            if isinstance(drops, bool) or not isinstance(drops, int) or not 1 <= drops <= 10:
+                fail(f"drop count for {name!r} must be a whole number from 1 to 10, got {drops!r}")
+
+    # The recipe's own idea is its build order, so the first mention of
+    # each note in the prose must run base, then heart, then top; if an
+    # edit ever reorders the steps, this catches the contradiction.
+    build_order = (
+        list(BASE_DROPS) + list(HEART_DROPS) + list(TOP_DROPS)
+    )
+    first_mentions = [lowered.index(name) for name in build_order]
+    if first_mentions != sorted(first_mentions):
+        fail("notes are not introduced in base, heart, top build order")
 
     # Layer sizes: the heart is the largest layer, then the sparkling
     # top, then the anchoring base -- that balance is the whole design.
@@ -78,18 +107,53 @@ def validate_recipe(text: str) -> None:
     oil_ml = total_drops / 20
     if not (oil_ml + ALCOHOL_ML <= BOTTLE_ML):
         fail("oils plus alcohol would overflow the bottle")
+    # Strength sanity: oils as a share of the finished spray should sit
+    # in the usual eau de parfum band, neither a whisper nor neat oil.
+    concentration = oil_ml / (oil_ml + ALCOHOL_ML)
+    if not 0.10 <= concentration <= 0.25:
+        fail(f"oil concentration {concentration:.1%} is outside the 10-25% spray band")
+    if not 0 < ALCOHOL_ML < BOTTLE_ML:
+        fail("alcohol volume must be positive and smaller than the bottle")
 
-    # Each count in the prose must match the table, written either as
-    # "<n> drops <name>" or "<n> <name>" for the shorthand items.
+    # Each count in the prose must match the table exactly once, written
+    # either as "<n> drops <name>" or "<n> <name>" for the shorthand
+    # items. A second, different count for the same note would make the
+    # recipe ambiguous even if the right one were also present.
     for table in (BASE_DROPS, HEART_DROPS, TOP_DROPS):
         for name, drops in table.items():
             pattern = rf"\b{drops}\s+(?:drops?\s+)?{re.escape(name)}\b"
-            if not re.search(pattern, lowered):
-                fail(f"text does not state {drops} drops for {name!r}")
+            if len(re.findall(pattern, lowered)) != 1:
+                fail(f"text must state {drops} drops for {name!r} exactly once")
+            any_count = rf"\b\d+\s+(?:drops?\s+)?{re.escape(name)}\b"
+            if len(re.findall(any_count, lowered)) != 1:
+                fail(f"text states more than one drop count for {name!r}")
     if f"{ALCOHOL_ML} ml perfumer's alcohol" not in lowered:
         fail("text does not state the alcohol volume")
+    if f"{BOTTLE_ML} ml spray bottle" not in lowered:
+        fail("text does not state the spray bottle size")
     if "rest overnight" not in lowered:
         fail("text lost its overnight rest (no long maceration)")
+
+    # Structure: title, supplies, four numbered steps in order, then the
+    # wearing notes. A dropped or renumbered step breaks the method.
+    lines = text.splitlines()
+    if len(lines) != 7:
+        fail(f"entry must have 7 lines (title, supplies, 4 steps, notes), got {len(lines)}")
+    for step, line in enumerate(lines[2:6], start=1):
+        if not line.startswith(f"{step}. "):
+            fail(f"step line {step} does not start with '{step}. '")
+
+    # Honesty and safety wording is part of the recipe, not decoration:
+    # it must stay clearly inspired-by, and keep its patch-test and
+    # flammability warnings whatever else gets edited.
+    for phrase in (
+        "inspired-by, not the original",
+        "patch-test first",
+        "keep away from flame",
+        "shake 20 seconds",
+    ):
+        if phrase not in lowered:
+            fail(f"text lost required wording {phrase!r}")
 
 
 def main() -> None:
